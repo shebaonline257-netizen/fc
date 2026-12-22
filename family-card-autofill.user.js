@@ -1,0 +1,233 @@
+// ==UserScript==
+// @name         Family Card Auto Fill
+// @namespace    shayed.local
+// @version      1.0
+// @match        https://fc.bhata.gov.bd/*
+// @grant        none
+// ==/UserScript==
+(function () {
+  'use strict';
+  if (document.getElementById('fcaf')) { document.getElementById('fcaf').remove(); clearInterval(window.fcafTimer); return; }
+  const KEY = 'fcaf_defaults_v1';
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const clean = s => (s || '').normalize('NFC').replace(/[*:：]/g, '').replace(/\s+/g, ' ').trim();
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
+  const store = d => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { say('সেভ করা যায়নি'); } };
+
+  const CUSTOM = 'ng-select,mat-select,.p-dropdown,.ant-select,.select2-selection,[role="combobox"]:not(input)';
+  const ALL = 'input,select,textarea,' + CUSTOM;
+  // কখনো ধরবে না: ক্যাপচা, ঘোষণা, ফাইল, পাসওয়ার্ড
+  const SKIP = /ক্যাপচা|captcha|ঘোষণা|অঙ্গীকার|সম্মতি/i;
+  // ব্যক্তিভেদে আলাদা, তাই ডিফল্টে সেভ হবে না
+  const PERSONAL = /নাম|পরিচয়|এনআইডি|জন্ম|মোবাইল নম্বর|হিসাব নম্বর|বয়স/;
+
+  function labelOf(el) {
+    if (el.id) {
+      const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (l && !/radio|checkbox/.test(el.type)) return clean(l.textContent);
+    }
+    let p = el.parentElement;
+    for (let i = 0; i < 6 && p; i++, p = p.parentElement) {
+      const l = [...p.querySelectorAll('label,legend,.form-label,mat-label')]
+        .find(x => !x.contains(el) && !x.querySelector('input') && !(x.htmlFor && /radio|checkbox/.test(document.getElementById(x.htmlFor)?.type)));
+      if (l) return clean(l.textContent);
+    }
+    return clean(el.getAttribute('placeholder'));
+  }
+  const optionLabel = el => clean((el.closest('label') || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.parentElement).textContent);
+
+  function fields() {
+    const seen = {};
+    return [...document.querySelectorAll(ALL)].filter(el =>
+      !el.closest('#fcaf') && el.getClientRects().length && !el.disabled &&
+      !/file|password|hidden|submit|button/.test(el.type || '') &&
+      !el.parentElement.closest(CUSTOM)
+    ).map(el => {
+      const group = labelOf(el);
+      const isChoice = /radio|checkbox/.test(el.type);
+      const base = isChoice ? group + '|' + optionLabel(el) : group;
+      seen[base] = (seen[base] || 0) + 1;
+      return { el, label: group, key: base + '#' + seen[base] };
+    }).filter(f => !SKIP.test(f.key));
+  }
+
+  function read(el) {
+    if (/radio|checkbox/.test(el.type)) return el.checked;
+    if (el.tagName === 'SELECT') return clean(el.selectedOptions[0]?.textContent);
+    if (el.matches(CUSTOM)) return clean((el.querySelector('.ng-value-label,.mat-select-value-text,.p-dropdown-label,.ant-select-selection-item') || el).textContent);
+    return el.value;
+  }
+
+  function setText(el, v) {
+    if (el.type === 'date') v = v.replace(/^(\d\d)\/(\d\d)\/(\d{4})$/, '$3-$2-$1');
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
+    Object.getOwnPropertyDescriptor(proto.prototype, 'value').set.call(el, v);
+    ['input', 'change', 'blur'].forEach(t => el.dispatchEvent(new Event(t, { bubbles: true })));
+  }
+
+  async function write(el, v) {
+    if (/radio|checkbox/.test(el.type)) { if (el.checked !== v && (v || el.type === 'checkbox')) el.click(); return true; }
+    if (el.tagName === 'SELECT') {
+      const o = [...el.options].find(o => clean(o.textContent) === v);
+      if (!o) return false;
+      el.value = o.value;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+    if (el.matches(CUSTOM)) {
+      if (read(el) === v) return true;
+      const t = el.querySelector('.ng-select-container,.mat-select-trigger,.ant-select-selector') || el;
+      t.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      t.click();
+      await sleep(350);
+      const o = [...document.querySelectorAll('[role="option"],.ng-option,mat-option,.p-dropdown-item,.ant-select-item-option,.select2-results__option')]
+        .find(o => clean(o.textContent) === v);
+      if (o) o.click(); else document.body.click();
+      return !!o;
+    }
+    setText(el, v);
+    return true;
+  }
+
+  function parseNID(t) {
+    const get = re => (t.match(re)?.[1] || '').trim();
+    const d = {
+      bn: get(/^\s*নাম\s*[:：]?\s*(.+)$/m),
+      en: get(/^\s*Name\s*[:：]?\s*(.+)$/mi),
+      father: get(/^\s*(?:পিতা|পিতার নাম)\s*[:：]?\s*(.+)$/m),
+      mother: get(/^\s*(?:মাতা|মাতার নাম)\s*[:：]?\s*(.+)$/m),
+      dob: get(/(?:Date of Birth|জন্ম তারিখ)\s*[:：]?\s*(.+)$/mi),
+      nid: get(/(?:ID\s*NO|NID(?:\s*No)?|আইডি নং)\s*\.?\s*[:：]?\s*([\d ]{10,22})/i).replace(/ /g, '')
+    };
+    const m = d.dob.match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/);
+    if (m) {
+      const n = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[2].toLowerCase()) / 3 + 1;
+      d.dob = `${m[1].padStart(2, '0')}/${String(n).padStart(2, '0')}/${m[3]}`;
+    }
+    return d;
+  }
+
+  async function fillNID() {
+    const d = parseNID(box.value);
+    const rules = [
+      [/সম্পূর্ণ নাম.*বাংলা/, d.bn], [/সম্পূর্ণ নাম.*ইংরেজি/, d.en],
+      [/পিতার নাম.*বাংলা/, d.father], [/মাতার নাম.*বাংলা/, d.mother],
+      [/জন্ম তারিখ/, d.dob], [/পরিচয়.*(নম্বর|এনআইডি)/, d.nid]
+    ].map(([re, v]) => [new RegExp(re.source.normalize('NFC')), v]);
+    let n = 0;
+    for (const f of fields()) {
+      if (/radio|checkbox/.test(f.el.type)) continue;
+      const r = rules.find(([re, v]) => v && re.test(f.label));
+      if (r && await write(f.el, r[1])) n++;
+    }
+    say(`NID থেকে ${n}টি ঘর পূরণ হয়েছে। মিলিয়ে দেখুন।`);
+  }
+
+  function saveStep() {
+    const d = load();
+    let n = 0;
+    const personal = new RegExp(PERSONAL.source.normalize('NFC'));
+    for (const f of fields()) {
+      if (personal.test(f.label)) continue;
+      const v = read(f.el);
+      if (v === '' || v === false) { delete d[f.key]; continue; }
+      d[f.key] = v; n++;
+    }
+    store(d);
+    say(`${n}টি মান ডিফল্ট হিসেবে সেভ হয়েছে`);
+  }
+
+  async function fillDefaults() {
+    const d = load(), done = new Set();
+    let n = 0, miss = [];
+    // কয়েক দফা, কারণ একটা বাছলে নতুন ঘর খোলে
+    for (let pass = 0; pass < 3; pass++) {
+      miss = [];
+      for (const f of fields()) {
+        if (!(f.key in d) || done.has(f.key)) continue;
+        if (await write(f.el, d[f.key])) { done.add(f.key); n++; await sleep(120); }
+        else miss.push(f.label);
+      }
+      await sleep(500);
+    }
+    say(`${n}টি পূরণ হয়েছে` + (miss.length ? `। পাওয়া যায়নি: ${miss.join(', ')}` : ''));
+  }
+
+  const ui = document.createElement('div');
+  ui.id = 'fcaf';
+  ui.innerHTML = `
+  <style>
+    #fcaf{position:fixed;right:8px;bottom:8px;z-index:2147483647;width:250px;background:#12233f;color:#fff;border-radius:12px;padding:8px;font:13px sans-serif;box-shadow:0 4px 18px #0006}
+    #fcaf button{width:100%;margin-top:6px;padding:9px;border:0;border-radius:8px;background:#1d6fe0;color:#fff;font-size:13px}
+    #fcaf textarea{width:100%;height:80px;box-sizing:border-box;border-radius:8px;border:0;padding:6px;color:#000;background:#fff}
+    #fcaf .h{display:flex;justify-content:space-between;cursor:pointer;font-weight:bold}
+  </style>
+  <div class="h"><span>⚡ ফ্যামিলি কার্ড অটো ফিল</span><span>—</span></div>
+  <div class="b">
+    <textarea placeholder="NID-এর লেখা এখানে পেস্ট করুন"></textarea>
+    <label><input type="checkbox" class="auto" checked> নতুন ধাপে নিজে থেকে পূরণ</label><br>
+    <label><input type="checkbox" class="next"> পূরণ শেষে নিজে "পরবর্তী ধাপ"</label>
+    <button data-a="nid">NID থেকে পূরণ</button>
+    <button data-a="fill">এই ধাপে ডিফল্ট বসান</button>
+    <button data-a="save">এই ধাপ ডিফল্ট হিসেবে সেভ</button>
+    <button data-a="reset">সব ডিফল্ট মুছুন (২ বার চাপুন)</button>
+    <div class="s" style="margin-top:6px"></div>
+  </div>`;
+  document.body.appendChild(ui);
+  const box = ui.querySelector('textarea');
+  const say = m => (ui.querySelector('.s').textContent = m);
+  ui.querySelector('.h').onclick = () => { const b = ui.querySelector('.b'); b.hidden = !b.hidden; };
+  let armed = 0, busy = false;
+  ui.addEventListener('click', async e => {
+    const a = e.target.dataset.a;
+    if (!a || busy) return;
+    busy = true;
+    try {
+      if (a === 'nid') await fillNID();
+      if (a === 'fill') await fillDefaults();
+      if (a === 'save') saveStep();
+      if (a === 'reset') {
+        if (Date.now() - armed < 3000) { store({}); say('সব ডিফল্ট মুছে গেছে'); }
+        else { armed = Date.now(); say('মুছতে আবার চাপুন'); }
+      }
+    } catch (err) { say('সমস্যা: ' + err.message); }
+    busy = false;
+  });
+
+  const done = new WeakSet();
+  const isEmpty = el => el.matches(CUSTOM)
+    ? !el.querySelector('.ng-value-label,.mat-select-value-text,.ant-select-selection-item')
+    : !el.value;
+  function complete(list) {
+    // ক্যাপচা, ছবি বা ঘোষণার ধাপে কখনো নিজে এগোবে না
+    const stop = new RegExp(SKIP.source.normalize('NFC'));
+    if (document.querySelector('input[type="file"]') || stop.test([...document.querySelectorAll('label')].map(l => clean(l.textContent)).join(' '))) return false;
+    return list.every(f => f.el.type === 'checkbox' ? true
+      : f.el.type === 'radio' ? list.some(g => g.label === f.label && g.el.checked)
+      : !isEmpty(f.el));
+  }
+  let last = '', filledStep = '';
+  window.fcafTimer = setInterval(async () => {
+    if (busy || !ui.querySelector('.auto').checked) return;
+    const sig = fields().map(f => f.key).join();
+    if (sig !== last) { last = sig; return; } // পেজ স্থির হওয়া পর্যন্ত অপেক্ষা
+    busy = true;
+    try {
+      const d = load(), nid = box.value ? parseNID(box.value) : null;
+      let n = 0;
+      if (nid && fields().some(f => !done.has(f.el) && /নাম|জন্ম/.test(f.label) && !f.el.value)) await fillNID();
+      for (const f of fields()) {
+        if (!(f.key in d) || done.has(f.el)) continue;
+        if (await write(f.el, d[f.key])) { done.add(f.el); n++; await sleep(150); }
+      }
+      if (n) say(`এই ধাপে ${n}টি পূরণ হয়েছে`);
+      await sleep(800);
+      const list = fields(), now = list.map(f => f.key).join();
+      if (ui.querySelector('.next').checked && n && now !== filledStep && complete(list)) {
+        const btn = [...document.querySelectorAll('button')].find(b => clean(b.textContent).includes(clean('পরবর্তী ধাপ')));
+        if (btn && !btn.disabled) { filledStep = now; btn.click(); }
+      }
+    } catch (err) { say('সমস্যা: ' + err.message); }
+    busy = false;
+  }, 1200);
+})();
