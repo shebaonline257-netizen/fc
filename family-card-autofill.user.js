@@ -8,7 +8,7 @@
 (function () {
   'use strict';
   if (document.getElementById('fcaf')) { document.getElementById('fcaf').remove(); clearInterval(window.fcafTimer); return; }
-  const KEY = 'fcaf_defaults_v1';
+  const KEY = 'fcaf_defaults_v2';
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const clean = s => (s || '').normalize('NFC').replace(/[*:：]/g, '').replace(/\s+/g, ' ').trim();
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
@@ -22,36 +22,54 @@
   // ব্যক্তিভেদে আলাদা, তাই ডিফল্টে সেভ হবে না
   const PERSONAL = /নাম|পরিচয়|এনআইডি|জন্ম|মোবাইল নম্বর|হিসাব নম্বর|বয়স/;
 
-  function labelOf(el) {
-    const own = el.querySelector && el.querySelector('label.v-label');
-    if (own) return clean(own.textContent);
-    if (el.id) {
-      const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (l && !/radio|checkbox/.test(el.type)) return clean(l.textContent);
-    }
-    let p = el.parentElement;
-    for (let i = 0; i < 6 && p; i++, p = p.parentElement) {
-      const l = [...p.querySelectorAll('label,legend,.form-label,mat-label')]
-        .find(x => !x.contains(el) && !x.querySelector('input') && !(x.htmlFor && /radio|checkbox/.test(document.getElementById(x.htmlFor)?.type)));
-      if (l) return clean(l.textContent);
-    }
-    return clean(el.getAttribute('placeholder'));
-  }
+  const isChoice = el => /radio|checkbox/.test(el.type);
   const optionLabel = el => clean((el.closest('label') || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.parentElement).textContent);
+  const stepName = () => clean(document.querySelector('.v-list-item--active,.v-stepper__step--active,.v-tab--active')?.textContent || '').slice(0, 40);
+
+  function firstText(root, skip) {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) {
+      const t = clean(n.nodeValue);
+      if (!t || /^(style|script)$/i.test(n.parentElement.tagName) || skip(n)) continue;
+      return t;
+    }
+    return '';
+  }
+  // ঘরের লেবেল: শুধু ঐ একটা ঘরকে ঘিরে থাকা সবচেয়ে বড় বক্সের প্রথম লেখা
+  function labelOf(el, all) {
+    if (el.id && !isChoice(el)) {
+      const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (l && clean(l.textContent)) return clean(l.textContent);
+    }
+    if (el.matches(CUSTOM)) {
+      const o = el.querySelector('label,.v-label');
+      if (o && clean(o.textContent)) return clean(o.textContent);
+    }
+    let best = el;
+    while (best.parentElement && best.parentElement !== document.body) {
+      const q = best.parentElement, inside = all.filter(c => q.contains(c));
+      if (!(isChoice(el) ? inside.every(isChoice) : inside.length === 1)) break;
+      best = q;
+    }
+    const inOption = n => {
+      for (let a = n.parentElement; a && a !== best; a = a.parentElement)
+        if (a.querySelector('input[type=radio],input[type=checkbox]')) return true;
+      return false;
+    };
+    return firstText(best, n => el.contains(n) || (isChoice(el) && inOption(n))) || clean(el.getAttribute('placeholder'));
+  }
 
   function fields() {
-    const seen = {};
-    return [...document.querySelectorAll(ALL)].filter(el =>
-      !el.closest('#fcaf') && el.getClientRects().length && !el.disabled &&
-      !/file|password|hidden|submit|button/.test(el.type || '') &&
-      !el.parentElement.closest(CUSTOM)
-    ).map(el => {
-      const group = labelOf(el);
-      const isChoice = /radio|checkbox/.test(el.type);
-      const base = isChoice ? group + '|' + optionLabel(el) : group;
+    const all = [...document.querySelectorAll(ALL)].filter(el =>
+      !el.closest('#fcaf') && !el.parentElement.closest(CUSTOM) && el.getClientRects().length && !el.disabled &&
+      !/file|password|hidden|submit|button/.test(el.type || ''));
+    const step = stepName(), seen = {};
+    return all.map(el => {
+      const label = labelOf(el, all);
+      const base = isChoice(el) ? label + '|' + optionLabel(el) : label;
       seen[base] = (seen[base] || 0) + 1;
-      return { el, label: group, key: base + '#' + seen[base] };
-    }).filter(f => !SKIP.test(f.key));
+      return { el, label, key: step + '§' + base + '#' + seen[base] };
+    }).filter(f => f.label && !SKIP.test(f.label));
   }
 
   function read(el) {
@@ -133,7 +151,8 @@
   }
 
   function saveStep() {
-    const d = load();
+    const d = load(), pre = stepName() + '§';
+    Object.keys(d).forEach(k => k.startsWith(pre) && delete d[k]); // এই ধাপের পুরনো মান বদলে যাবে
     let n = 0;
     const personal = new RegExp(PERSONAL.source.normalize('NFC'));
     for (const f of fields()) {
@@ -143,7 +162,7 @@
       d[f.key] = v; n++;
     }
     store(d);
-    say(`${n}টি মান ডিফল্ট হিসেবে সেভ হয়েছে`);
+    say(`ধাপ “${stepName() || '?'}”: ${n}টি মান সেভ হয়েছে`);
   }
 
   async function fillDefaults() {
@@ -163,7 +182,7 @@
   }
 
   function dump() {
-    const out = fields().map(f => {
+    const out = 'ধাপ: ' + stepName() + '\n' + fields().map(f => {
       const t = f.el.matches(CUSTOM) ? 'dropdown' : (f.el.type || f.el.tagName.toLowerCase());
       const v = /radio|checkbox/.test(f.el.type) ? (f.el.checked ? 'টিক' : 'ফাঁকা') : read(f.el);
       return `${t} | ${f.key} | ${v}`;
