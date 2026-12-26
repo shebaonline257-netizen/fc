@@ -16,6 +16,7 @@
   const idb = () => new Promise((res, rej) => { const r = indexedDB.open('fcaf', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const idbGet = async () => { try { const db = await idb(); return await new Promise(res => { const q = db.transaction('k').objectStore('k').get(KEY); q.onsuccess = () => res(q.result); q.onerror = () => res(null); }); } catch { return null; } };
   const idbSet = async v => { try { (await idb()).transaction('k', 'readwrite').objectStore('k').put(v, KEY); } catch { /* ignore */ } };
+  const mig = o => { const r = {}; for (const [k, v] of Object.entries(o || {})) r[k.includes('§') ? k.slice(k.indexOf('§') + 1) : k] = v; return r; };
   const load = () => mem.d;
   const store = d => { mem.d = d; try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { /* ignore */ } idbSet(d); };
 
@@ -68,12 +69,12 @@
     const all = [...document.querySelectorAll(ALL)].filter(el =>
       !el.closest('#fcaf') && !el.parentElement.closest(CUSTOM) && el.getClientRects().length && !el.disabled &&
       !/file|password|hidden|submit|button/.test(el.type || ''));
-    const step = stepName(), seen = {};
+    const seen = {};
     return all.map(el => {
       const label = labelOf(el, all);
       const base = isChoice(el) ? label + '|' + optionLabel(el) : label;
       seen[base] = (seen[base] || 0) + 1;
-      return { el, label, key: step + '§' + base + '#' + seen[base] };
+      return { el, label, key: base + '#' + seen[base] };
     }).filter(f => f.label && !SKIP.test(f.label));
   }
 
@@ -156,8 +157,7 @@
   }
 
   function saveStep() {
-    const d = load(), pre = stepName() + '§';
-    Object.keys(d).forEach(k => k.startsWith(pre) && delete d[k]); // এই ধাপের পুরনো মান বদলে যাবে
+    const d = load();
     let n = 0;
     const personal = new RegExp(PERSONAL.source.normalize('NFC'));
     for (const f of fields()) {
@@ -167,7 +167,7 @@
       d[f.key] = v; n++;
     }
     store(d);
-    say(`ধাপ “${stepName() || '?'}”: ${n}টি মান সেভ হয়েছে`);
+    say(`${n}টি মান সেভ হয়েছে`);
   }
 
   async function fillDefaults() {
@@ -187,7 +187,7 @@
   }
 
   function dump() {
-    const out = 'ধাপ: ' + stepName() + '\n' + fields().map(f => {
+    const out = fields().map(f => {
       const t = f.el.matches(CUSTOM) ? 'dropdown' : (f.el.type || f.el.tagName.toLowerCase());
       const v = /radio|checkbox/.test(f.el.type) ? (f.el.checked ? 'টিক' : 'ফাঁকা') : read(f.el);
       return `${t} | ${f.key} | ${v}`;
@@ -201,12 +201,14 @@
   ui.id = 'fcaf';
   ui.innerHTML = `
   <style>
-    #fcaf{position:fixed;right:8px;bottom:8px;z-index:2147483647;width:250px;background:#12233f;color:#fff;border-radius:12px;padding:8px;font:13px sans-serif;box-shadow:0 4px 18px #0006}
-    #fcaf button{width:100%;margin-top:6px;padding:9px;border:0;border-radius:8px;background:#1d6fe0;color:#fff;font-size:13px}
-    #fcaf textarea{width:100%;height:80px;box-sizing:border-box;border-radius:8px;border:0;padding:6px;color:#000;background:#fff}
-    #fcaf .h{display:flex;justify-content:space-between;cursor:pointer;font-weight:bold}
+    #fcaf{position:fixed;right:8px;bottom:8px;z-index:2147483647;width:calc(250px*var(--s,1));max-width:96vw;background:#12233f;color:#fff;border-radius:12px;padding:8px;font:calc(13px*var(--s,1)) sans-serif;box-shadow:0 4px 18px #0006}
+    #fcaf button{width:100%;margin-top:6px;padding:calc(9px*var(--s,1));border:0;border-radius:8px;background:#1d6fe0;color:#fff;font-size:inherit;touch-action:manipulation}
+    #fcaf textarea{width:100%;height:calc(80px*var(--s,1));box-sizing:border-box;border-radius:8px;border:0;padding:6px;color:#000;background:#fff}
+    #fcaf .h{display:flex;justify-content:space-between;align-items:center;cursor:move;font-weight:bold;touch-action:none}
+    #fcaf .h b{padding:4px 9px;background:#2b4a7a;border-radius:6px;margin-left:4px;cursor:pointer}
+    #fcaf .b{max-height:70vh;overflow:auto}
   </style>
-  <div class="h"><span>⚡ ফ্যামিলি কার্ড অটো ফিল</span><span>—</span></div>
+  <div class="h"><span>⚡ অটো ফিল ✥</span><span><b class="mn">A−</b><b class="pl">A+</b><b class="tg">—</b></span></div>
   <div class="b">
     <textarea placeholder="NID-এর লেখা এখানে পেস্ট করুন"></textarea>
     <label><input type="checkbox" class="auto" checked> নতুন ধাপে নিজে থেকে পূরণ</label><br>
@@ -224,18 +226,49 @@
   document.body.appendChild(ui);
   const box = ui.querySelector('textarea');
   const say = m => (ui.querySelector('.s').textContent = m);
-  ui.querySelector('.h').onclick = () => { const b = ui.querySelector('.b'); b.hidden = !b.hidden; };
+  let pos = {};
+  try { pos = JSON.parse(localStorage.getItem('fcaf_ui')) || {}; } catch { pos = {}; }
+  const applyUI = () => {
+    ui.style.setProperty('--s', pos.s || 1);
+    if (pos.x != null) { ui.style.left = pos.x + 'px'; ui.style.top = pos.y + 'px'; ui.style.right = 'auto'; ui.style.bottom = 'auto'; }
+  };
+  const saveUI = () => { try { localStorage.setItem('fcaf_ui', JSON.stringify(pos)); } catch { /* ignore */ } };
+  applyUI();
+  const hd = ui.querySelector('.h');
+  let drag = null;
+  hd.addEventListener('pointerdown', e => {
+    if (e.target.closest('b')) return;
+    const r = ui.getBoundingClientRect();
+    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    hd.setPointerCapture(e.pointerId);
+  });
+  hd.addEventListener('pointermove', e => {
+    if (!drag) return;
+    pos.x = Math.max(0, Math.min(innerWidth - 60, e.clientX - drag.dx));
+    pos.y = Math.max(0, Math.min(innerHeight - 40, e.clientY - drag.dy));
+    applyUI();
+  });
+  hd.addEventListener('pointerup', () => { if (drag) { drag = null; saveUI(); } });
+  hd.addEventListener('click', e => {
+    const b = e.target.closest('b');
+    if (!b) return;
+    if (b.className === 'mn') pos.s = Math.max(0.6, (pos.s || 1) - 0.15);
+    if (b.className === 'pl') pos.s = Math.min(2, (pos.s || 1) + 0.15);
+    if (b.className === 'tg') { const bd = ui.querySelector('.b'); bd.hidden = !bd.hidden; }
+    applyUI(); saveUI();
+  });
   (async () => {
     let d = await idbGet();
     if (!d || !Object.keys(d).length) { try { d = JSON.parse(localStorage.getItem(KEY)); } catch { d = null; } }
-    mem.d = d || {};
+    mem.d = mig(d);
     ready.v = true;
     say(`সেভ করা ডিফল্ট: ${Object.keys(mem.d).length}টি`);
   })();
   let armed = 0, busy = false, nidUsed = '';
   ui.addEventListener('click', async e => {
     const a = e.target.dataset.a;
-    if (!a || busy || !ready.v) return;
+    if (!a || !ready.v) return;
+    if (busy) { say('একটু অপেক্ষা করুন, কাজ চলছে...'); return; }
     busy = true;
     try {
       if (a === 'nid') await fillNID();
@@ -248,7 +281,7 @@
         try { navigator.clipboard.writeText(t); say('ব্যাকআপ কপি হয়েছে। কোথাও সেভ করে রাখুন'); } catch { say('লেখাটি কপি করে রাখুন'); }
       }
       if (a === 'rs') {
-        try { const d = JSON.parse(box.value); if (typeof d !== 'object' || !d) throw 0; store(d); say(`${Object.keys(d).length}টি ডিফল্ট ফেরত এসেছে`); } catch { say('উপরের ঘরে ব্যাকআপের লেখা পেস্ট করুন'); }
+        try { const d = JSON.parse(box.value); if (typeof d !== 'object' || !d) throw 0; store(mig(d)); say(`${Object.keys(d).length}টি ডিফল্ট ফেরত এসেছে`); } catch { say('উপরের ঘরে ব্যাকআপের লেখা পেস্ট করুন'); }
       }
       if (a === 'reset') {
         if (Date.now() - armed < 3000) { store({}); say('সব ডিফল্ট মুছে গেছে'); }
@@ -258,7 +291,7 @@
     busy = false;
   });
 
-  const done = new WeakSet();
+  const done = new WeakSet(), tries = new WeakMap();
   const isEmpty = el => el.matches(CUSTOM)
     ? !el.querySelector(VAL)
     : !el.value;
@@ -275,6 +308,9 @@
     if (busy || !ready.v || !ui.querySelector('.auto').checked) return;
     const sig = fields().map(f => f.key).join();
     if (sig !== last) { last = sig; return; } // পেজ স্থির হওয়া পর্যন্ত অপেক্ষা
+    const d0 = load();
+    const pend = fields().some(f => f.key in d0 && !done.has(f.el));
+    if (!pend && !(box.value && box.value !== nidUsed)) return; // কাজ না থাকলে বোতাম আটকাবে না
     busy = true;
     try {
       const d = load(), nid = box.value ? parseNID(box.value) : null;
@@ -283,6 +319,7 @@
       for (const f of fields()) {
         if (!(f.key in d) || done.has(f.el)) continue;
         if (await write(f.el, d[f.key])) { done.add(f.el); n++; await sleep(150); }
+        else { tries.set(f.el, (tries.get(f.el) || 0) + 1); if (tries.get(f.el) >= 3) done.add(f.el); }
       }
       if (n) say(`এই ধাপে ${n}টি পূরণ হয়েছে`);
       await sleep(800);
