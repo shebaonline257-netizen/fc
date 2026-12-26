@@ -11,8 +11,13 @@
   const KEY = 'fcaf_defaults_v2';
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const clean = s => (s || '').normalize('NFC').replace(/[*:：]/g, '').replace(/\s+/g, ' ').trim();
-  const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
-  const store = d => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { say('সেভ করা যায়নি'); } };
+  // সাইট localStorage মুছে দিলেও যাতে থাকে, তাই IndexedDB-তেও রাখা হয়
+  const mem = { d: {} }, ready = { v: false };
+  const idb = () => new Promise((res, rej) => { const r = indexedDB.open('fcaf', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const idbGet = async () => { try { const db = await idb(); return await new Promise(res => { const q = db.transaction('k').objectStore('k').get(KEY); q.onsuccess = () => res(q.result); q.onerror = () => res(null); }); } catch { return null; } };
+  const idbSet = async v => { try { (await idb()).transaction('k', 'readwrite').objectStore('k').put(v, KEY); } catch { /* ignore */ } };
+  const load = () => mem.d;
+  const store = d => { mem.d = d; try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { /* ignore */ } idbSet(d); };
 
   const VAL = '.v-select__selection,.ng-value-label,.mat-select-value-text,.p-dropdown-label,.ant-select-selection-item';
   const CUSTOM = '.v-select,ng-select,mat-select,.p-dropdown,.ant-select,.select2-selection,[role="combobox"]:not(input)';
@@ -211,6 +216,8 @@
     <button data-a="save">এই ধাপ ডিফল্ট হিসেবে সেভ</button>
     <button data-a="dump" style="background:#555">এই ধাপের ঘর দেখান (কপি)</button>
     <textarea class="dump" readonly hidden style="height:90px;margin-top:6px"></textarea>
+    <button data-a="bk" style="background:#555">ডিফল্টের ব্যাকআপ কপি</button>
+    <button data-a="rs" style="background:#555">উপরের ঘরের ব্যাকআপ ফেরত আনুন</button>
     <button data-a="reset">সব ডিফল্ট মুছুন (২ বার চাপুন)</button>
     <div class="s" style="margin-top:6px"></div>
   </div>`;
@@ -218,16 +225,31 @@
   const box = ui.querySelector('textarea');
   const say = m => (ui.querySelector('.s').textContent = m);
   ui.querySelector('.h').onclick = () => { const b = ui.querySelector('.b'); b.hidden = !b.hidden; };
+  (async () => {
+    let d = await idbGet();
+    if (!d || !Object.keys(d).length) { try { d = JSON.parse(localStorage.getItem(KEY)); } catch { d = null; } }
+    mem.d = d || {};
+    ready.v = true;
+    say(`সেভ করা ডিফল্ট: ${Object.keys(mem.d).length}টি`);
+  })();
   let armed = 0, busy = false, nidUsed = '';
   ui.addEventListener('click', async e => {
     const a = e.target.dataset.a;
-    if (!a || busy) return;
+    if (!a || busy || !ready.v) return;
     busy = true;
     try {
       if (a === 'nid') await fillNID();
       if (a === 'fill') await fillDefaults();
       if (a === 'save') saveStep();
       if (a === 'dump') dump();
+      if (a === 'bk') {
+        const t = JSON.stringify(load()), d = ui.querySelector('.dump');
+        d.hidden = false; d.value = t; d.select();
+        try { navigator.clipboard.writeText(t); say('ব্যাকআপ কপি হয়েছে। কোথাও সেভ করে রাখুন'); } catch { say('লেখাটি কপি করে রাখুন'); }
+      }
+      if (a === 'rs') {
+        try { const d = JSON.parse(box.value); if (typeof d !== 'object' || !d) throw 0; store(d); say(`${Object.keys(d).length}টি ডিফল্ট ফেরত এসেছে`); } catch { say('উপরের ঘরে ব্যাকআপের লেখা পেস্ট করুন'); }
+      }
       if (a === 'reset') {
         if (Date.now() - armed < 3000) { store({}); say('সব ডিফল্ট মুছে গেছে'); }
         else { armed = Date.now(); say('মুছতে আবার চাপুন'); }
@@ -250,7 +272,7 @@
   }
   let last = '', filledStep = '';
   window.fcafTimer = setInterval(async () => {
-    if (busy || !ui.querySelector('.auto').checked) return;
+    if (busy || !ready.v || !ui.querySelector('.auto').checked) return;
     const sig = fields().map(f => f.key).join();
     if (sig !== last) { last = sig; return; } // পেজ স্থির হওয়া পর্যন্ত অপেক্ষা
     busy = true;
