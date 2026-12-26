@@ -14,7 +14,8 @@
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
   const store = d => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { say('সেভ করা যায়নি'); } };
 
-  const CUSTOM = 'ng-select,mat-select,.p-dropdown,.ant-select,.select2-selection,[role="combobox"]:not(input)';
+  const VAL = '.v-select__selection,.ng-value-label,.mat-select-value-text,.p-dropdown-label,.ant-select-selection-item';
+  const CUSTOM = '.v-select,ng-select,mat-select,.p-dropdown,.ant-select,.select2-selection,[role="combobox"]:not(input)';
   const ALL = 'input,select,textarea,' + CUSTOM;
   // কখনো ধরবে না: ক্যাপচা, ঘোষণা, ফাইল, পাসওয়ার্ড
   const SKIP = /ক্যাপচা|captcha|ঘোষণা|অঙ্গীকার|সম্মতি/i;
@@ -22,6 +23,8 @@
   const PERSONAL = /নাম|পরিচয়|এনআইডি|জন্ম|মোবাইল নম্বর|হিসাব নম্বর|বয়স/;
 
   function labelOf(el) {
+    const own = el.querySelector && el.querySelector('label.v-label');
+    if (own) return clean(own.textContent);
     if (el.id) {
       const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
       if (l && !/radio|checkbox/.test(el.type)) return clean(l.textContent);
@@ -54,7 +57,7 @@
   function read(el) {
     if (/radio|checkbox/.test(el.type)) return el.checked;
     if (el.tagName === 'SELECT') return clean(el.selectedOptions[0]?.textContent);
-    if (el.matches(CUSTOM)) return clean((el.querySelector('.ng-value-label,.mat-select-value-text,.p-dropdown-label,.ant-select-selection-item') || el).textContent);
+    if (el.matches(CUSTOM)) return clean([...el.querySelectorAll(VAL)].map(x => x.textContent).join(' ')).replace(/,$/, '');
     return el.value;
   }
 
@@ -76,13 +79,13 @@
     }
     if (el.matches(CUSTOM)) {
       if (read(el) === v) return true;
-      const t = el.querySelector('.ng-select-container,.mat-select-trigger,.ant-select-selector') || el;
-      t.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      t.click();
-      await sleep(350);
-      const o = [...document.querySelectorAll('[role="option"],.ng-option,mat-option,.p-dropdown-item,.ant-select-item-option,.select2-results__option')]
-        .find(o => clean(o.textContent) === v);
-      if (o) o.click(); else document.body.click();
+      const t = el.querySelector('.v-input__slot,.ng-select-container,.mat-select-trigger,.ant-select-selector') || el;
+      ['mousedown', 'mouseup', 'click'].forEach(n => t.dispatchEvent(new MouseEvent(n, { bubbles: true, cancelable: true })));
+      await sleep(450);
+      const own = document.getElementById(t.getAttribute('aria-owns') || '');
+      const pool = own ? own.querySelectorAll('[role="option"],.v-list-item') : document.querySelectorAll('.menuable__content__active [role="option"],[role="option"],.ng-option,mat-option,.p-dropdown-item,.ant-select-item-option,.select2-results__option');
+      const o = [...pool].find(o => clean(o.textContent) === v);
+      if (o) { o.click(); await sleep(250); } else { document.body.click(); }
       return !!o;
     }
     setText(el, v);
@@ -99,6 +102,10 @@
       dob: get(/(?:Date of Birth|জন্ম তারিখ)\s*[:：]?\s*(.+)$/mi),
       nid: get(/(?:ID\s*NO|NID(?:\s*No)?|আইডি নং)\s*\.?\s*[:：]?\s*([\d ]{10,22})/i).replace(/ /g, '')
     };
+    if (!d.bn) {
+      const skip = /^(পিতা|মাতা|স্বামী|স্ত্রী|নাম|Name|Date|NID|ID|Pin|জন্ম)/i;
+      d.bn = t.split('\n').map(x => x.trim()).find(x => /[\u0980-\u09FF]/.test(x) && !skip.test(x)) || '';
+    }
     const m = d.dob.match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/);
     if (m) {
       const n = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[2].toLowerCase()) / 3 + 1;
@@ -112,15 +119,17 @@
     const rules = [
       [/সম্পূর্ণ নাম.*বাংলা/, d.bn], [/সম্পূর্ণ নাম.*ইংরেজি/, d.en],
       [/পিতার নাম.*বাংলা/, d.father], [/মাতার নাম.*বাংলা/, d.mother],
-      [/জন্ম তারিখ/, d.dob], [/পরিচয়.*(নম্বর|এনআইডি)/, d.nid]
+      [/জন্ম তারিখ/, d.dob], [/পরিচ.*নম্বর|এনআইডি|NID/i, d.nid]
     ].map(([re, v]) => [new RegExp(re.source.normalize('NFC')), v]);
     let n = 0;
+    const used = new Set(), other = /পিতা|মাতা|স্বামী|স্ত্রী|সদস্য/;
     for (const f of fields()) {
       if (/radio|checkbox/.test(f.el.type)) continue;
-      const r = rules.find(([re, v]) => v && re.test(f.label));
-      if (r && await write(f.el, r[1])) n++;
+      const r = rules.find(([re, v]) => v && !used.has(re.source) && re.test(f.label) && !(/NID|নম্বর/.test(re.source) && other.test(f.label)));
+      if (r && await write(f.el, r[1])) { n++; used.add(r[0].source); }
     }
-    say(`NID থেকে ${n}টি ঘর পূরণ হয়েছে। মিলিয়ে দেখুন।`);
+    nidUsed = box.value;
+    say(`পেয়েছি: ${d.bn} | ${d.en} | ${d.nid} | ${d.dob}। ${n}টি ঘর পূরণ হয়েছে।`);
   }
 
   function saveStep() {
@@ -153,6 +162,17 @@
     say(`${n}টি পূরণ হয়েছে` + (miss.length ? `। পাওয়া যায়নি: ${miss.join(', ')}` : ''));
   }
 
+  function dump() {
+    const out = fields().map(f => {
+      const t = f.el.matches(CUSTOM) ? 'dropdown' : (f.el.type || f.el.tagName.toLowerCase());
+      const v = /radio|checkbox/.test(f.el.type) ? (f.el.checked ? 'টিক' : 'ফাঁকা') : read(f.el);
+      return `${t} | ${f.key} | ${v}`;
+    }).join('\n');
+    const d = ui.querySelector('.dump');
+    d.hidden = false; d.value = out; d.select();
+    try { navigator.clipboard.writeText(out); say('কপি হয়েছে। এখানে পেস্ট করে পাঠান'); } catch { say('লেখাটি সিলেক্ট করে কপি করুন'); }
+  }
+
   const ui = document.createElement('div');
   ui.id = 'fcaf';
   ui.innerHTML = `
@@ -170,6 +190,8 @@
     <button data-a="nid">NID থেকে পূরণ</button>
     <button data-a="fill">এই ধাপে ডিফল্ট বসান</button>
     <button data-a="save">এই ধাপ ডিফল্ট হিসেবে সেভ</button>
+    <button data-a="dump" style="background:#555">এই ধাপের ঘর দেখান (কপি)</button>
+    <textarea class="dump" readonly hidden style="height:90px;margin-top:6px"></textarea>
     <button data-a="reset">সব ডিফল্ট মুছুন (২ বার চাপুন)</button>
     <div class="s" style="margin-top:6px"></div>
   </div>`;
@@ -177,7 +199,7 @@
   const box = ui.querySelector('textarea');
   const say = m => (ui.querySelector('.s').textContent = m);
   ui.querySelector('.h').onclick = () => { const b = ui.querySelector('.b'); b.hidden = !b.hidden; };
-  let armed = 0, busy = false;
+  let armed = 0, busy = false, nidUsed = '';
   ui.addEventListener('click', async e => {
     const a = e.target.dataset.a;
     if (!a || busy) return;
@@ -186,6 +208,7 @@
       if (a === 'nid') await fillNID();
       if (a === 'fill') await fillDefaults();
       if (a === 'save') saveStep();
+      if (a === 'dump') dump();
       if (a === 'reset') {
         if (Date.now() - armed < 3000) { store({}); say('সব ডিফল্ট মুছে গেছে'); }
         else { armed = Date.now(); say('মুছতে আবার চাপুন'); }
@@ -196,7 +219,7 @@
 
   const done = new WeakSet();
   const isEmpty = el => el.matches(CUSTOM)
-    ? !el.querySelector('.ng-value-label,.mat-select-value-text,.ant-select-selection-item')
+    ? !el.querySelector(VAL)
     : !el.value;
   function complete(list) {
     // ক্যাপচা, ছবি বা ঘোষণার ধাপে কখনো নিজে এগোবে না
@@ -215,7 +238,7 @@
     try {
       const d = load(), nid = box.value ? parseNID(box.value) : null;
       let n = 0;
-      if (nid && fields().some(f => !done.has(f.el) && /নাম|জন্ম/.test(f.label) && !f.el.value)) await fillNID();
+      if (nid && box.value !== nidUsed) await fillNID();
       for (const f of fields()) {
         if (!(f.key in d) || done.has(f.el)) continue;
         if (await write(f.el, d[f.key])) { done.add(f.el); n++; await sleep(150); }
